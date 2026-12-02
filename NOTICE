@@ -1,0 +1,20 @@
+BossHP
+
+The read-only Monster Hunter Rise and Monster Hunter: World adapters are
+adaptations of HunterPie, by Haato and the HunterPie contributors, distributed
+under the Apache License, Version 2.0. See LICENSE.
+
+Upstream: https://github.com/HunterPie/HunterPie
+Source revision: 27095a846fd75a0cf4b8e2767223381f05e5950f
+Adapted material: the Rise and World monster enumeration and HP readers, Rise
+stage detection, historical Rise HP representation and per-version address maps.
+BossHP reduces these to a standalone HP reader and provides its own Windows UI.
+
+The Simplified Chinese monster names in Data/MonsterNames.txt are extracted
+from the Rise and World sections of HunterPie/localization, zh-cn.xml.
+Copyright (c) 2022 HunterPie. MIT license, see LICENSE-localization.txt.
+Source revision: 5d2646223e00d98946dcc57a889000f92bd8a8a0
+https://github.com/HunterPie/localization
+
+Monster Hunter and the game names are trademarks of their respective owners.
+BossHP is an independent community project.
