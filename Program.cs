@@ -34,44 +34,64 @@ namespace BossHP
         private readonly NotifyIcon tray;
         private readonly ContextMenuStrip menu = new ContextMenuStrip();
         private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+        private readonly System.Windows.Forms.Timer saveTimer = new System.Windows.Forms.Timer { Interval = 550 };
         private readonly ToolStripMenuItem status = new ToolStripMenuItem();
+        private readonly ToolStripMenuItem corners = new ToolStripMenuItem("血条位置");
+        private readonly OverlayPosition position = OverlayPosition.Load();
+        private readonly MoveHotkeys hotkeys;
+        private static readonly List<MonsterHp> NoMonsters = new List<MonsterHp>();
+        private List<MonsterHp> visibleMonsters = NoMonsters;
+        private DateTime previewUntil;
         private DateTime nextSearch;
         private int lastForeground;
         private Process game;
         private GameMemory memory;
         private IGameReader reader;
         private string gameName;
-        private ContentAlignment corner = ContentAlignment.TopRight;
 
         public TrayApp()
         {
             status.Enabled = false;
             menu.Items.Add(status);
-            var position = new ToolStripMenuItem("血条位置");
-            menu.Items.Add(position);
-            AddCorner(position, "右上", ContentAlignment.TopRight);
-            AddCorner(position, "左上", ContentAlignment.TopLeft);
-            AddCorner(position, "右下", ContentAlignment.BottomRight);
-            AddCorner(position, "左下", ContentAlignment.BottomLeft);
+            menu.Items.Add(corners);
+            AddCorner("右上", ContentAlignment.TopRight);
+            AddCorner("左上", ContentAlignment.TopLeft);
+            AddCorner("右下", ContentAlignment.BottomRight);
+            AddCorner("左下", ContentAlignment.BottomLeft);
+            corners.DropDownItems.Add(new ToolStripSeparator());
+            corners.DropDownItems.Add(new ToolStripMenuItem("游戏内移动：Ctrl + Shift + 方向键") { Enabled = false });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出 BossHP", null, delegate { ExitThread(); });
             tray = new NotifyIcon { Icon = SystemIcons.Application, ContextMenuStrip = menu, Visible = true };
             SetStatus("等待切换到游戏");
-            tray.ShowBalloonTip(2500, "BossHP 已就绪", "进入狩猎后自动显示血条。右键托盘图标可调整位置或退出。", ToolTipIcon.Info);
+            tray.ShowBalloonTip(3500, "BossHP 已就绪", "游戏内按 Ctrl + Shift + 方向键可移动血条，位置会自动保存。", ToolTipIcon.Info);
+            hotkeys = new MoveHotkeys(MoveOverlay);
+            saveTimer.Tick += delegate { saveTimer.Stop(); position.Save(); };
             timer.Interval = 300;
             timer.Tick += delegate { RefreshOverlay(); };
             timer.Start();
         }
 
-        private void AddCorner(ToolStripMenuItem group, string label, ContentAlignment value)
+        private void AddCorner(string label, ContentAlignment value)
         {
-            var item = new ToolStripMenuItem(label) { Checked = corner == value };
+            var item = new ToolStripMenuItem(label) { Checked = position.Corner == value, Tag = value };
             item.Click += delegate
             {
-                corner = value;
-                foreach (ToolStripMenuItem other in group.DropDownItems) other.Checked = other == item;
+                position.SetCorner(value);
+                position.Save();
+                UpdateCornerMenu();
             };
-            group.DropDownItems.Add(item);
+            corners.DropDownItems.Add(item);
+        }
+
+        private void UpdateCornerMenu()
+        {
+            foreach (ToolStripItem entry in corners.DropDownItems)
+            {
+                var item = entry as ToolStripMenuItem;
+                if (item != null && item.Tag is ContentAlignment)
+                    item.Checked = position.Corner == (ContentAlignment)item.Tag;
+            }
         }
 
         private void SetStatus(string message)
@@ -84,6 +104,9 @@ namespace BossHP
 
         private void Detach()
         {
+            hotkeys.SetActive(false);
+            visibleMonsters = NoMonsters;
+            previewUntil = DateTime.MinValue;
             if (memory != null) memory.Dispose();
             if (game != null) game.Dispose();
             memory = null;
@@ -132,6 +155,9 @@ namespace BossHP
                 if (game == null || game.Id != pid)
                 {
                     overlay.Hide();
+                    hotkeys.SetActive(false);
+                    visibleMonsters = NoMonsters;
+                    previewUntil = DateTime.MinValue;
                     if (lastForeground == pid && DateTime.UtcNow < nextSearch) return;
                     lastForeground = pid;
                     nextSearch = DateTime.UtcNow.AddSeconds(2);
@@ -142,12 +168,11 @@ namespace BossHP
                     }
                 }
 
-                List<MonsterHp> monsters = reader.Read(memory);
-                monsters.RemoveAll(delegate(MonsterHp monster) { return !monster.IsAlive; });
-                if (monsters.Count == 0 || foreground != GetForegroundWindow())
+                hotkeys.SetActive(true);
+                visibleMonsters = ReadMonsters();
+                if ((visibleMonsters.Count == 0 && DateTime.UtcNow >= previewUntil) || foreground != GetForegroundWindow())
                 {
                     overlay.Hide();
-                    SetStatus(gameName + " · 等待大型怪物");
                     return;
                 }
                 Rectangle client;
@@ -156,17 +181,42 @@ namespace BossHP
                     overlay.Hide();
                     return;
                 }
-                overlay.Present(monsters, client, corner, GetDpiForWindow(foreground));
-                SetStatus(gameName + " · " + monsters.Count + " 只大型怪物");
+                overlay.Present(visibleMonsters, client, position, GetDpiForWindow(foreground));
             }
-            catch (NotSupportedException e) { HideWithStatus(e.Message); }
-            catch (IOException) { HideWithStatus(gameName + " · 等待狩猎数据"); }
             catch (Win32Exception e)
             {
                 Detach();
                 HideWithStatus(e.NativeErrorCode == 5 ? "无法读取游戏，请检查两者的运行权限" : "等待读取游戏进程");
             }
             catch (InvalidOperationException) { Detach(); HideWithStatus("等待游戏进程"); }
+        }
+
+        private List<MonsterHp> ReadMonsters()
+        {
+            try
+            {
+                List<MonsterHp> monsters = reader.Read(memory);
+                monsters.RemoveAll(delegate(MonsterHp monster) { return !monster.IsAlive; });
+                SetStatus(gameName + (monsters.Count == 0 ? " · 等待大型怪物" : " · " + monsters.Count + " 只大型怪物"));
+                return monsters;
+            }
+            catch (NotSupportedException e) { SetStatus(e.Message); }
+            catch (IOException) { SetStatus(gameName + " · 等待狩猎数据"); }
+            return NoMonsters;
+        }
+
+        private void MoveOverlay(int dx, int dy)
+        {
+            IntPtr foreground = GetForegroundWindow();
+            int pid;
+            GetWindowThreadProcessId(foreground, out pid);
+            Rectangle client;
+            if (game == null || game.Id != pid || !GetGameRectangle(foreground, out client)) return;
+            previewUntil = DateTime.UtcNow.AddSeconds(2);
+            overlay.Present(visibleMonsters, client, position, GetDpiForWindow(foreground), dx, dy);
+            UpdateCornerMenu();
+            saveTimer.Stop();
+            saveTimer.Start();
         }
 
         private void HideWithStatus(string message)
@@ -190,11 +240,14 @@ namespace BossHP
             if (disposing)
             {
                 timer.Dispose();
+                saveTimer.Dispose();
+                position.Save();
+                Detach();
+                hotkeys.Dispose();
                 tray.Visible = false;
                 tray.Dispose();
                 menu.Dispose();
                 overlay.Dispose();
-                Detach();
             }
             base.Dispose(disposing);
         }

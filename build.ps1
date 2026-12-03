@@ -1,13 +1,12 @@
 [CmdletBinding()]
-param()
+param([string]$OutputDirectory = (Join-Path $PSScriptRoot 'dist'))
 
 $ErrorActionPreference = 'Stop'
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) {
     throw 'The 64-bit .NET Framework compiler is required.'
 }
-$outDir = Join-Path $PSScriptRoot 'dist'
-[void](New-Item -ItemType Directory -Path $outDir -Force)
+$outDir = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
 $output = Join-Path $outDir 'BossHP.exe'
 $source = Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File | Sort-Object Name
 $resources = Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'Data') -File | Sort-Object Name

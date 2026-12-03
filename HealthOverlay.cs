@@ -41,18 +41,23 @@ namespace BossHP
 
         private int Px(float amount) { return (int)Math.Round(amount * scale); }
 
-        public void Present(List<MonsterHp> monsters, Rectangle game, ContentAlignment corner, uint dpi)
+        public void Present(List<MonsterHp> monsters, Rectangle game, OverlayPosition position, uint dpi,
+            int moveX = 0, int moveY = 0)
         {
             rows = monsters;
+            int rowCount = Math.Max(1, rows.Count);
             float idealScale = dpi == 0 ? 1 : dpi / 96f;
-            scale = Math.Min(idealScale, Math.Min(game.Width / 335f, game.Height / (float)(RowHeight * rows.Count + 52)));
-            int width = Px(295), height = Px(6 + rows.Count * RowHeight);
-            bool right = corner == ContentAlignment.TopRight || corner == ContentAlignment.BottomRight;
-            bool top = corner == ContentAlignment.TopLeft || corner == ContentAlignment.TopRight;
-            int x = right ? game.Right - width - Px(20) : game.Left + Px(20);
-            int margin = Math.Min(Math.Max(0, game.Height - height), Math.Max(Px(18), game.Height / 7));
-            int y = top ? game.Top + margin : game.Bottom - height - margin;
-            Bounds = new Rectangle(x, y, width, height);
+            scale = Math.Min(idealScale, Math.Min(game.Width / 335f, game.Height / (float)(RowHeight * rowCount + 52)));
+            var panel = new Size(Math.Max(1, Px(295)), Math.Max(1, Px(6 + rowCount * RowHeight)));
+            int margin = Math.Max(Px(18), game.Height / 7);
+            Rectangle bounds = position.BoundsFor(game, panel, Px(20), margin);
+            if (moveX != 0 || moveY != 0)
+            {
+                int step = Math.Max(1, Px(12));
+                position.Move(game, bounds, moveX * step, moveY * step);
+                bounds = position.BoundsFor(game, panel, Px(20), margin);
+            }
+            Bounds = bounds;
             if (!Visible) Show();
             Invalidate();
         }
@@ -65,6 +70,16 @@ namespace BossHP
             using (var label = new Font("Microsoft YaHei UI", Math.Max(1, Px(15)), FontStyle.Bold, GraphicsUnit.Pixel))
             using (var numbers = new Font("Segoe UI", Math.Max(1, Px(13)), FontStyle.Regular, GraphicsUnit.Pixel))
             {
+                if (rows.Count == 0)
+                {
+                    int pad = Px(12);
+                    int width = Math.Max(0, ClientSize.Width - 2 * pad);
+                    TextRenderer.DrawText(e.Graphics, "血条位置预览", label,
+                        new Rectangle(pad, Px(4), width, Px(23)), Color.WhiteSmoke, common);
+                    TextRenderer.DrawText(e.Graphics, "Ctrl + Shift + 方向键移动", numbers,
+                        new Rectangle(pad, Px(28), width, Px(21)), Color.Gainsboro, common);
+                    return;
+                }
                 for (int i = 0; i < rows.Count; i++)
                 {
                     MonsterHp row = rows[i];
