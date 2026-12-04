@@ -18,7 +18,12 @@ namespace BossHP
             bool firstInstance;
             using (var gate = new Mutex(true, @"Local\BossHP.Overlay", out firstInstance))
             {
-                if (!firstInstance) return;
+                if (!firstInstance)
+                {
+                    MessageBox.Show("已有一个 BossHP 正在运行。升级时请从托盘退出旧版，再打开新版。", "BossHP",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 using (var app = new TrayApp())
@@ -41,7 +46,8 @@ namespace BossHP
         private readonly MoveHotkeys hotkeys;
         private static readonly List<MonsterHp> NoMonsters = new List<MonsterHp>();
         private List<MonsterHp> visibleMonsters = NoMonsters;
-        private DateTime previewUntil;
+        private readonly Func<IntPtr> foregroundWindow;
+        private DateTime retryMemoryAt;
         private DateTime nextSearch;
         private int lastForeground;
         private Process game;
@@ -49,8 +55,11 @@ namespace BossHP
         private IGameReader reader;
         private string gameName;
 
-        public TrayApp()
+        public TrayApp() : this(GetForegroundWindow) { }
+
+        internal TrayApp(Func<IntPtr> foregroundWindow)
         {
+            this.foregroundWindow = foregroundWindow;
             status.Enabled = false;
             menu.Items.Add(status);
             menu.Items.Add(corners);
@@ -106,7 +115,7 @@ namespace BossHP
         {
             hotkeys.SetActive(false);
             visibleMonsters = NoMonsters;
-            previewUntil = DateTime.MinValue;
+            retryMemoryAt = DateTime.MinValue;
             if (memory != null) memory.Dispose();
             if (game != null) game.Dispose();
             memory = null;
@@ -124,9 +133,7 @@ namespace BossHP
                     try
                     {
                         if (candidate.Id != pid) continue;
-                        var nextMemory = new GameMemory(candidate);
                         Detach();
-                        memory = nextMemory;
                         game = candidate;
                         bool rise = name == ProcessNames[0];
                         gameName = rise ? "崛起" : "世界";
@@ -144,33 +151,26 @@ namespace BossHP
         {
             try
             {
-                IntPtr foreground = GetForegroundWindow();
+                IntPtr foreground = foregroundWindow();
                 int pid;
                 GetWindowThreadProcessId(foreground, out pid);
-                if (game != null && game.HasExited)
-                {
-                    Detach();
-                    SetStatus("等待切换到游戏");
-                }
                 if (game == null || game.Id != pid)
                 {
                     overlay.Hide();
-                    hotkeys.SetActive(false);
-                    visibleMonsters = NoMonsters;
-                    previewUntil = DateTime.MinValue;
+                    if (game != null) Detach();
                     if (lastForeground == pid && DateTime.UtcNow < nextSearch) return;
                     lastForeground = pid;
                     nextSearch = DateTime.UtcNow.AddSeconds(2);
                     if (pid == 0 || !AttachForeground(pid))
                     {
-                        if (game == null) SetStatus("等待切换到游戏");
+                        SetStatus("等待切换到游戏");
                         return;
                     }
                 }
 
                 hotkeys.SetActive(true);
                 visibleMonsters = ReadMonsters();
-                if ((visibleMonsters.Count == 0 && DateTime.UtcNow >= previewUntil) || foreground != GetForegroundWindow())
+                if (foreground != foregroundWindow())
                 {
                     overlay.Hide();
                     return;
@@ -181,7 +181,7 @@ namespace BossHP
                     overlay.Hide();
                     return;
                 }
-                overlay.Present(visibleMonsters, client, position, GetDpiForWindow(foreground));
+                overlay.Present(visibleMonsters, client, position, GetDpiForWindow(foreground), status.Text, foreground);
             }
             catch (Win32Exception e)
             {
@@ -195,6 +195,12 @@ namespace BossHP
         {
             try
             {
+                if (memory == null)
+                {
+                    if (DateTime.UtcNow < retryMemoryAt) return NoMonsters;
+                    retryMemoryAt = DateTime.UtcNow.AddSeconds(2);
+                    memory = new GameMemory(game);
+                }
                 List<MonsterHp> monsters = reader.Read(memory);
                 monsters.RemoveAll(delegate(MonsterHp monster) { return !monster.IsAlive; });
                 SetStatus(gameName + (monsters.Count == 0 ? " · 等待大型怪物" : " · " + monsters.Count + " 只大型怪物"));
@@ -202,18 +208,25 @@ namespace BossHP
             }
             catch (NotSupportedException e) { SetStatus(e.Message); }
             catch (IOException) { SetStatus(gameName + " · 等待狩猎数据"); }
+            catch (Win32Exception e)
+            {
+                if (memory != null) memory.Dispose();
+                memory = null;
+                retryMemoryAt = DateTime.UtcNow.AddSeconds(2);
+                SetStatus(e.NativeErrorCode == 5 ? "游戏读取被拒绝，请检查运行权限" : "等待读取游戏进程");
+            }
+            catch (InvalidOperationException) { SetStatus("等待游戏加载"); }
             return NoMonsters;
         }
 
         private void MoveOverlay(int dx, int dy)
         {
-            IntPtr foreground = GetForegroundWindow();
+            IntPtr foreground = foregroundWindow();
             int pid;
             GetWindowThreadProcessId(foreground, out pid);
             Rectangle client;
             if (game == null || game.Id != pid || !GetGameRectangle(foreground, out client)) return;
-            previewUntil = DateTime.UtcNow.AddSeconds(2);
-            overlay.Present(visibleMonsters, client, position, GetDpiForWindow(foreground), dx, dy);
+            overlay.Present(visibleMonsters, client, position, GetDpiForWindow(foreground), status.Text, foreground, dx, dy);
             UpdateCornerMenu();
             saveTimer.Stop();
             saveTimer.Start();

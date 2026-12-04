@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace BossHP
@@ -9,6 +10,7 @@ namespace BossHP
     internal sealed class HealthOverlay : Form
     {
         private List<MonsterHp> rows = new List<MonsterHp>();
+        private string idleMessage;
         private float scale = 1;
         private const int RowHeight = 49;
         private readonly Brush track = new SolidBrush(Color.FromArgb(72, 78, 78));
@@ -19,7 +21,6 @@ namespace BossHP
         {
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
-            TopMost = true;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
             BackColor = Color.FromArgb(29, 34, 35);
@@ -32,9 +33,11 @@ namespace BossHP
         {
             get
             {
-                const int NoActivate = 0x08000000, Transparent = 0x20, ToolWindow = 0x80, Layered = 0x80000;
+                // Form.TopMost reapplies the flag during handle creation and can activate
+                // a still-hidden form. Set the native topmost style at creation instead.
+                const int NoActivate = 0x08000000, Transparent = 0x20, ToolWindow = 0x80, Layered = 0x80000, Topmost = 8;
                 CreateParams cp = base.CreateParams;
-                cp.ExStyle |= NoActivate | Transparent | ToolWindow | Layered;
+                cp.ExStyle |= NoActivate | Transparent | ToolWindow | Layered | Topmost;
                 return cp;
             }
         }
@@ -42,9 +45,10 @@ namespace BossHP
         private int Px(float amount) { return (int)Math.Round(amount * scale); }
 
         public void Present(List<MonsterHp> monsters, Rectangle game, OverlayPosition position, uint dpi,
-            int moveX = 0, int moveY = 0)
+            string idleMessage, IntPtr gameWindow, int moveX = 0, int moveY = 0)
         {
             rows = monsters;
+            this.idleMessage = idleMessage;
             int rowCount = Math.Max(1, rows.Count);
             float idealScale = dpi == 0 ? 1 : dpi / 96f;
             scale = Math.Min(idealScale, Math.Min(game.Width / 335f, game.Height / (float)(RowHeight * rowCount + 52)));
@@ -59,8 +63,26 @@ namespace BossHP
             }
             Bounds = bounds;
             if (!Visible) Show();
+            RestoreAboveGame(gameWindow);
             Invalidate();
         }
+
+        private void RestoreAboveGame(IntPtr gameWindow)
+        {
+            const uint previousWindow = 3; // GW_HWNDPREV moves upwards in Z order.
+            IntPtr window = GetWindow(Handle, previousWindow);
+            for (int i = 0; i < 256 && window != IntPtr.Zero; i++, window = GetWindow(window, previousWindow))
+            {
+                if (window != gameWindow) continue;
+                const uint noSize = 1, noMove = 2, noActivate = 0x10, noOwnerZOrder = 0x0200;
+                SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, noSize | noMove | noActivate | noOwnerZOrder);
+                return;
+            }
+        }
+
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+        [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter,
+            int x, int y, int width, int height, uint flags);
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -74,9 +96,9 @@ namespace BossHP
                 {
                     int pad = Px(12);
                     int width = Math.Max(0, ClientSize.Width - 2 * pad);
-                    TextRenderer.DrawText(e.Graphics, "血条位置预览", label,
+                    TextRenderer.DrawText(e.Graphics, "BossHP", label,
                         new Rectangle(pad, Px(4), width, Px(23)), Color.WhiteSmoke, common);
-                    TextRenderer.DrawText(e.Graphics, "Ctrl + Shift + 方向键移动", numbers,
+                    TextRenderer.DrawText(e.Graphics, idleMessage, numbers,
                         new Rectangle(pad, Px(28), width, Px(21)), Color.Gainsboro, common);
                     return;
                 }
